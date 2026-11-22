@@ -378,7 +378,8 @@ class ISMCTSNode():
             top (bool):             True => children of root node.
         """
         uct_scores = []
-        win_rates = []
+        rates = []
+        visits = []
         # get a list of children reached via legal plays from this state
         legal_children = [child for child in self.children
                           if child.play in legal_plays]
@@ -396,13 +397,15 @@ class ISMCTSNode():
                         / child.visits))
             ucb1 = win_rate + bonus
             if top:
-                win_rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
+                visits.append(f"{str(child.play)} :{child.visits:>4}")
+                rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
             uct_scores.append(f"{str(child.play)} :{ucb1:.2f}")
 
         print(f"P{self.active_player + 1}:"
               f" {'  '.join(uct_scores)}")
         if top:
-            print(f"    {' '.join(win_rates)}")
+            print(f"    {'  '.join(visits)}")
+            print(f"    {' '.join(rates)}")
         print(f"SELECT: {str(play)}")
 
     def show_expand(self, unexpanded, play):
@@ -625,7 +628,7 @@ class ISMCTSAgent(Agent):
                     and game_state.next_player == self.show_player):
                     node.show_select(
                         legal_plays, self.temperature, selected_node.play,
-                        node.parent == root_node)
+                        node.parent is None)
 
                 # increment the 'visits' and 'visits_per_play' counts in the
                 # current node.

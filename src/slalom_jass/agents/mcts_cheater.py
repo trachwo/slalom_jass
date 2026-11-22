@@ -276,7 +276,8 @@ class MCTSNode():
             top (bool):             children of root node.
         """
         uct_scores = []
-        win_rates = []
+        visits = []
+        rates = []
         for child in self.parent.children:
             # calculate UCB1
             win_rate = child.wins / child.visits
@@ -284,13 +285,15 @@ class MCTSNode():
                     * math.sqrt(math.log(self.parent.visits) / child.visits))
             ucb1 = win_rate + bonus
             if top:
-                win_rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
+                visits.append(f"{str(child.play)} :{child.visits:>4}")
+                rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
             uct_scores.append(f"{str(child.play)} :{ucb1:.2f}")
 
         print(f"P{self.parent.active_player + 1}:"
               f" {'  '.join(uct_scores)}")
         if top:
-            print(f"    {' '.join(win_rates)}")
+            print(f"    {'  '.join(visits)}")
+            print(f"    {' '.join(rates)}")
         print(f"SELECT: {str(self.play)}")
 
     def show_expand(self, play):
