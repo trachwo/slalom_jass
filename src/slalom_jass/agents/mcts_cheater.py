@@ -337,10 +337,11 @@ class MCTSCheater(Agent):
         log_nlwt (bool):        True => nodes, levels, wins, time.
         show_trick(int):        show rollout details for this trick.
         show_player(int):       show details for this player.
+        show_node(int):         show details for this node.
     """
     def __init__(self, num_rounds, simple=False, temperature=1.6,
                  log_tree=False, max_depth=3, log_nlwt=False, show_trick=-2,
-                 show_player=-1):
+                 show_player=-1, show_node=-1):
         """
         Initializer.
 
@@ -353,6 +354,7 @@ class MCTSCheater(Agent):
             log_nlwt (bool)         True => nodes, levels, wins, time.
             show_trick (int):       show rollout details for this trick.
             show_player (int):      show details for this player.
+            show_node (int):        show details for this node.
         """
         Agent.__init__(self)        # base class initializer.
         self.num_rounds = num_rounds
@@ -363,6 +365,7 @@ class MCTSCheater(Agent):
         self.log_nlwt = log_nlwt
         self.show_trick = show_trick
         self.show_player = show_player
+        self.show_node = show_node
 
     def set_temperature(self, temperature):
         """
@@ -389,7 +392,8 @@ class MCTSCheater(Agent):
             "max_depth": self.max_depth,
             "log_nlwt": self.log_nlwt,
             "show_trick": self.show_trick,
-            "show_player": self.show_player
+            "show_player": self.show_player,
+            "show_node": self.show_node
         }
         # write data to json-file.
         if not filename.endswith('.json'):

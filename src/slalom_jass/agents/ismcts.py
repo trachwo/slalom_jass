@@ -193,6 +193,7 @@ class ISMCTSNode():
           necessary to store a clone of the current state in each node. 
 
     Attributes:
+        node_id (int):          unique node id.
         parent (MCTSNode):      parent node that led to this node.
         play (str or Card):     last play that directly led to this node.
         wins (int):             win counter for active player in parent node.
@@ -202,6 +203,8 @@ class ISMCTSNode():
         expanded_plays (list):  plays expanded from this node.
         active_player (int):    next player to play in this node's game state.
     """
+    counter = 0
+
     def __init__(self, state, parent=None, play=None):
         """
         Initializer.
@@ -212,6 +215,8 @@ class ISMCTSNode():
             play (str or Card): declaration or card played, that directly led
                                 to this node.
         """
+        self.node_id = ISMCTSNode.counter   # set unique node ID.
+        ISMCTSNode.counter += 1 # count created ISMCTSNode objects.
         self.parent = parent    # parent of this node
         self.play = play        # play that led directly to this node.
         self.children = []      # children nodes with this node as parent.
@@ -366,7 +371,7 @@ class ISMCTSNode():
                 if p == self.parent.active_player:
                     self.wins += score[p]
 
-    def show_select(self, legal_plays, temperature, play, top):
+    def show_select(self, legal_plays, temperature, play, show_node):
         """
         Show details for SELECT phase in this node.
 
@@ -375,11 +380,12 @@ class ISMCTSNode():
                                     state.
             temperature (float):    temperature in UCB1 calculation.
             play (Card):            selected play.
-            top (bool):             True => children of root node.
+            show_node (int):        id of node we want to see details of.
         """
         uct_scores = []
         rates = []
-        visits = []
+        p_visits = []
+        c_visits = []
         # get a list of children reached via legal plays from this state
         legal_children = [child for child in self.children
                           if child.play in legal_plays]
@@ -391,33 +397,40 @@ class ISMCTSNode():
         for child in legal_children:
             # calculate UCB1
             win_rate = child.wins / child.visits
+            parent_visits = self.visits_per_play[str(child.play)]
             bonus = (temperature
-                    * math.sqrt(math.log(
-                        self.visits_per_play[str(child.play)])
-                        / child.visits))
+                    * math.sqrt(math.log(parent_visits)) / child.visits)
             ucb1 = win_rate + bonus
-            if top:
-                visits.append(f"{str(child.play)} :{child.visits:>4}")
+            if self.node_id == show_node:
                 rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
+                p_visits.append(f"{str(child.play)} :{parent_visits:>4}")
+                c_visits.append(f"{str(child.play)} :{child.visits:>4}")
             uct_scores.append(f"{str(child.play)} :{ucb1:.2f}")
 
-        print(f"P{self.active_player + 1}:"
+        print(f"{self.node_id:<5} P{self.active_player + 1}:"
               f" {'  '.join(uct_scores)}")
-        if top:
-            print(f"    {'  '.join(visits)}")
-            print(f"    {' '.join(rates)}")
-        print(f"SELECT: {str(play)}")
+        if self.node_id == show_node:
+            print(f"          {' '.join(rates)}")
+            print(f"          {'  '.join(p_visits)}")
+            print(f"          {'  '.join(c_visits)}")
+        print(f"      SELECT: {str(play)}")
 
-    def show_expand(self, unexpanded, play):
+    def show_expand(self, unexpanded, play, show_node):
         """
         Show details for EXPAND phase in this node.
 
         Args:
+            unexpanded (list):  unexpanded plays.
             play (str or Card): play selected from legal unexpanded plays.
+            show_node (int):        id of node we want to see details of.
         """
-        print(f"P{self.active_player + 1}:"
+        print(f"{self.node_id:<5} P{self.active_player + 1}:"
               f" {'  '.join([str(p) for p in unexpanded])} ")
-        print(f"EXPAND: {str(play)}")
+        if self.node_id == show_node:
+            vpp = '  '.join([str(k) + ' :' + str(v)
+                             for k, v in self.visits_per_play.items()])
+            print(f"      visits: {vpp}")
+        print(f"      EXPAND: {str(play)}")
 
     def is_not_expandable(self, legal_plays):
         """
@@ -448,10 +461,11 @@ class ISMCTSAgent(Agent):
         log_nlwt (bool):        True => nodes, levels, wins, time.
         show_tricks(int):       show rollout details for this trick.
         show_player (int):      show details for this player.
+        show_node (int):        show details for this node.
     """
     def __init__(self, num_rounds, simple=False, temperature=1.6,
                  log_tree=False, max_depth=3, log_nlwt=False, show_trick=-2,
-                 show_player=-1):
+                 show_player=-1, show_node=-1):
         """
         Initializer.
 
@@ -464,6 +478,7 @@ class ISMCTSAgent(Agent):
             log_nlwt (bool)         True => nodes, levels, wins, time.
             show_trick (int):       show rollout details for this trick.
             show_player (int):      show details for this player.
+            show_node (int):        show details for this node.
         """
         Agent.__init__(self)        # base class initializer.
         self.num_rounds = num_rounds
@@ -474,6 +489,7 @@ class ISMCTSAgent(Agent):
         self.log_nlwt = log_nlwt
         self.show_trick = show_trick
         self.show_player = show_player
+        self.show_node = show_node
 
     def set_temperature(self, temperature):
         """
@@ -500,7 +516,8 @@ class ISMCTSAgent(Agent):
             "max_depth": self.max_depth,
             "log_nlwt": self.log_nlwt,
             "show_trick": self.show_trick,
-            "show_player": self.show_player
+            "show_player": self.show_player,
+            "show_node": self.show_node
         }
         # write data to json-file.
         if not filename.endswith('.json'):
@@ -628,7 +645,7 @@ class ISMCTSAgent(Agent):
                     and game_state.next_player == self.show_player):
                     node.show_select(
                         legal_plays, self.temperature, selected_node.play,
-                        node.parent is None)
+                        self.show_node)
 
                 # increment the 'visits' and 'visits_per_play' counts in the
                 # current node.
@@ -660,18 +677,6 @@ class ISMCTSAgent(Agent):
                 # randomly select one of the unexpanded legal plays
                 play = random.choice(unexpanded)
 
-                # show debug info for specified trick and player
-                if (game_state.tricks == self.show_trick
-                    and game_state.next_player == self.show_player):
-                    node.show_expand(unexpanded, play)
-
-                # apply this play to the state of the cloned game
-                state = state.apply_play(play)
-                # create a new child node corresponding to the new state of
-                # the cloned game.
-                new_node = node.add_child(play, state)
-                nof_nodes += 1
-
                 # NOTE: we no longer update the 'visits' and 'visits_per_play'
                 # counts during BACKPROPAGATION but in SELECTION or EXPANSION
                 # (because we need 'legal_plays' for the current state).
@@ -679,6 +684,18 @@ class ISMCTSAgent(Agent):
                 node.visits += 1
                 for p in legal_plays:
                     node.visits_per_play[str(p)] += 1
+
+                # show debug info for specified trick and player
+                if (game_state.tricks == self.show_trick
+                    and game_state.next_player == self.show_player):
+                    node.show_expand(unexpanded, play, self.show_node)
+
+                # apply this play to the state of the cloned game
+                state = state.apply_play(play)
+                # create a new child node corresponding to the new state of
+                # the cloned game.
+                new_node = node.add_child(play, state)
+                nof_nodes += 1
 
                 # move to the new child node
                 node = new_node
@@ -694,7 +711,7 @@ class ISMCTSAgent(Agent):
                 and game_state.next_player == self.show_player):
                 # show debug info for specified trick and player
                 results = [f"P{p + 1}:{points[p]}" for p in range(4)]
-                print(f"SIMULATE: {' '.join(results)}")
+                print(f"      SIMULATE: {' '.join(results)}")
 
             # convert card points into score from 0.0 to 1.0 per team.
             score = points_to_score(points)
