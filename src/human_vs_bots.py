@@ -42,8 +42,8 @@ def load_agent(filename):
                           data['nof_eval_games'])
     elif data['type'] == 'cheater':
         agent = MCTSCheater(data['num_rounds'],
-                          data['temperature'],
                           data['simple'],
+                          data['temperature'],
                           data['log_tree'],
                           data['max_depth'],
                           data['log_nlwt'],
@@ -51,8 +51,8 @@ def load_agent(filename):
                           data['show_player'])
     elif data['type'] == 'ismcts':
         agent = ISMCTSAgent(data['num_rounds'],
-                          data['temperature'],
                           data['simple'],
+                          data['temperature'],
                           data['log_tree'],
                           data['max_depth'],
                           data['log_nlwt'],
