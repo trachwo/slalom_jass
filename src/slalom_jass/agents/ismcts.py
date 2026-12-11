@@ -73,7 +73,7 @@ MCTSCheater agent (= multiplayer MCTS with perfect information):
        who made the decision to make this play, i.e. move to this node).
        NOTE: we no longer update the 'visits' count, because that was already
              done during SELECTION on the way down the tree (since we needed
-             the legal plays per state to increment the 'visits_per_play'
+             the legal plays per state to increment the 'availability'
              counters).
 """
 
@@ -115,7 +115,7 @@ def points_to_score(points):
     Returns:
         rewards (list):     rewards (0.0 ... 1.0) per player.
     """
-    # get team points
+    # convert points per player to rewards per team
     team13 = (points[0] + points[2]) / 157
     team24 = (points[1] + points[3]) / 157
 
@@ -198,12 +198,19 @@ class ISMCTSNode():
         play (str or Card):     last play that directly led to this node.
         wins (int):             win counter for active player in parent node.
         visits (int):           total number of times this node was visited.
-        visits_per_play (list): vitsits per available legal play. 
+        availability (dict):    vitsits per available legal play. 
         children (list):        children nodes which have this node as parent.
         expanded_plays (list):  plays expanded from this node.
         active_player (int):    next player to play in this node's game state.
     """
-    counter = 0
+    counter = 0     # instantiation counter used for node_id.
+
+    @classmethod
+    def reset_counter(cls):
+        """
+        Reset the instantiation counter used as node-id.
+        """
+        cls.counter = 0
 
     def __init__(self, state, parent=None, play=None):
         """
@@ -240,8 +247,8 @@ class ISMCTSNode():
         # NOTE: NEW
         # counts visits of this node per legal play available in a rollout.
         # will be used in the UCB1 calculation for each child instead of just
-        # using the 'visits' counter (subset-armed bandit).
-        self.visits_per_play = defaultdict(int)
+        # using the parent's 'visits' counter (subset-armed bandit).
+        self.availability = defaultdict(int)
 
     def select_child_uct(self, legal_plays, temperature):
         """
@@ -260,7 +267,7 @@ class ISMCTSNode():
             temperature (float):    temperature in UCB1 calculation.
 
         Returns:
-            MCTSNode:               child node with highest UCB1.
+            ISMCTSNode:               child node with highest UCB1.
         """
 
         def uct_score(child):
@@ -295,7 +302,7 @@ class ISMCTSNode():
                   overexplored, if we use the usual UCB1 formula. Therefore,
                   each node has to increment a counter per legal play available
                   in this rollout, whenever its 'visits' counter is incremented
-                  during BACKPROPAGATION and we use the 'visits_per_play' count
+                  during BACKPROPAGATION and we use the 'availability' count
                   for the corresponding child to calculate the exploration bonus.
 
             Args:
@@ -309,7 +316,7 @@ class ISMCTSNode():
             # (= active player in parent node)
             win_rate = child.wins / child.visits
             bonus = (temperature
-                    * math.sqrt(math.log(self.visits_per_play[str(child.play)])
+                    * math.sqrt(math.log(self.availability[str(child.play)])
                                 / child.visits))
             return win_rate + bonus
 
@@ -317,6 +324,9 @@ class ISMCTSNode():
         # rollout
         legal_children = [child for child in self.children
                           if child.play in legal_plays]
+#        scores = [f"{str(c.play)}:{uct_score(c):.2f}" for c in legal_children]
+#        print(f"{'  '.join(scores)}")
+
         # return child node with maximum UCB1.
         return max(legal_children, key=uct_score)
 
@@ -333,7 +343,7 @@ class ISMCTSNode():
             ISMCTSNode:     new child node.
         """
         # create child node of current node reached by applied play.
-        # corresponds to next state reach if play is applied to current state.
+        # corresponds to next state reached if play is applied to current state.
         child = ISMCTSNode(next_state, self, play)
         # append the new node to the list of this node's children
         self.children.append(child)
@@ -341,7 +351,7 @@ class ISMCTSNode():
         self.expanded_plays.append(play)
         return child
 
-    def update_wins(self, score):
+    def update_wins(self, score, verbose=False):
         """
         Update the win counter.
 
@@ -349,7 +359,7 @@ class ISMCTSNode():
         find the best possible play) and the new child node created for this
         rollout, we have to update it's win counter with the result of the
         rollout (simulation using randomly selected legal plays).
-        NOTE: we don't have to increment the 'visits' and 'visits_per_play'
+        NOTE: we don't have to increment the 'visits' and 'availability'
               counts, because that was already done during SELECTION.
         As result of the simulation we get the card points for each player,
         which we've converted to a score of 0.0 to 1.0 per player (e.g. a team
@@ -362,6 +372,7 @@ class ISMCTSNode():
         Args:
             score (list):       points converted to rewards (0.0 ... 1.0) per
                                 player from rollout simulation.
+            verbose (bool):     True => print score per player.
         """
         # add the reward for the active player in the parent node to the
         # 'wins' counter.
@@ -370,10 +381,40 @@ class ISMCTSNode():
             for p in  range(NOF_PLAYERS):
                 if p == self.parent.active_player:
                     self.wins += score[p]
+                    if verbose:
+                        print(f"  {str(self.play)}:{score[p]:.2f}", end='')
+        else:
+            # terminate the score line when we reach the root node.
+            if verbose:
+                print()
 
     def show_select(self, legal_plays, temperature, play, show_node):
         """
         Show details for SELECT phase in this node.
+
+        Called when the current player and trick match "show_player" and
+        "show_trick" in ismcts.json (e.g. "show_player": 0 => player 1,
+        "show_trick": 7 => trick 8), to print details of the SELECT phase, with
+        additional details, if the node id matches the one specified with
+        "show_node" (e.g. "show_node":2 => node 2).
+
+        Example:
+        ...
+        0     P1: 8♠ :0.58  8♢ :0.58
+              SELECT: 8♢
+        2     P2:           K♢    Q♢
+                 wins:    6.20  8.74
+                 visits:     9    13
+                 avail:      9    15
+                 ucb1:    1.04  0.99
+              SELECT: K♢
+        3     P3: A♠ :1.19  A♣ :0.76
+              SELECT: A♠
+        9     P4:  10♣  10♠
+              EXPAND: 10♠
+              SIMULATE: P1:72 P2:0 P3:0 P4:85 => P1+P3: 0.46 P2+P4: 0.54
+              BACKPROPAGATE:  10♠:0.54  A♠:0.46  K♢:0.54  8♢:0.46
+        ...
 
         Args:
             legal_plays (list):     list of legal plays available in current
@@ -383,53 +424,85 @@ class ISMCTSNode():
             show_node (int):        id of node we want to see details of.
         """
         uct_scores = []
-        rates = []
+        wins = []
         p_visits = []
         c_visits = []
+        scores = []
         # get a list of children reached via legal plays from this state
         legal_children = [child for child in self.children
                           if child.play in legal_plays]
-#        print("### visits_per_play: ",end='')
+#        print("### availability: ",end='')
 #        for child in legal_children:
-#            print(f"{str(child.play)} :{self.visits_per_play[str(child.play)]} ",
+#            print(f"{str(child.play)} :{self.availability[str(child.play)]} ",
 #                   end='')
 #        print()
         for child in legal_children:
             # calculate UCB1
             win_rate = child.wins / child.visits
-            parent_visits = self.visits_per_play[str(child.play)]
+            parent_visits = self.availability[str(child.play)]
             bonus = (temperature
-                    * math.sqrt(math.log(parent_visits)) / child.visits)
+                    * math.sqrt(math.log(parent_visits) / child.visits))
             ucb1 = win_rate + bonus
             if self.node_id == show_node:
-                rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
-                p_visits.append(f"{str(child.play)} :{parent_visits:>4}")
-                c_visits.append(f"{str(child.play)} :{child.visits:>4}")
+                wins.append(f"{child.wins:5.2f}")
+                c_visits.append(f"{child.visits:>5}")
+                p_visits.append(f"{parent_visits:>5}")
+                scores.append(f"{ucb1:5.2f}")
             uct_scores.append(f"{str(child.play)} :{ucb1:.2f}")
 
-        print(f"{self.node_id:<5} P{self.active_player + 1}:"
-              f" {'  '.join(uct_scores)}")
         if self.node_id == show_node:
-            print(f"          {' '.join(rates)}")
-            print(f"          {'  '.join(p_visits)}")
-            print(f"          {'  '.join(c_visits)}")
+            playlist = ' '.join([f'{str(c.play):>5}' for c in legal_children])
+            print(f"{self.node_id:<5} P{self.active_player + 1}:       "
+                  f" {playlist}")
+            print(f"         wins:   {' '.join(wins)}")
+            print(f"         visits: {' '.join(c_visits)}")
+            print(f"         avail:  {' '.join(p_visits)}")
+            print(f"         ucb1:   {' '.join(scores)}")
+        else:
+            print(f"{self.node_id:<5} P{self.active_player + 1}:"
+                  f" {'  '.join(uct_scores)}")
         print(f"      SELECT: {str(play)}")
 
     def show_expand(self, unexpanded, play, show_node):
         """
-        Show details for EXPAND phase in this node.
+        Show details for EXPAND phase (parent's node view).
 
+        Called when the current player and trick match "show_player" and
+        "show_trick" in ismcts.json (e.g. "show_player": 0 => player 1,
+        "show_trick": 7 => trick 8), to print details of the SELECT phase, with
+        additional details, if the node id matches the one specified with
+        "show_node" (e.g. "show_node":2 => node 2).
+
+        Example:
+        ...
+        0     P1: 8♠ :0.82  8♢ :0.92
+              SELECT: 8♢
+        2     P2:          Q♢    K♢   10♣    A♣
+                 avail:     1     1     1     1
+                 unexp:                 x     x
+              EXPAND: 10♣
+              SIMULATE: P1:35 P2:0 P3:0 P4:122 => P1+P3: 0.22 P2+P4: 0.78
+              BACKPROPAGATE:  10♣:0.78  8♢:0.22
+        ...
+               
         Args:
-            unexpanded (list):  unexpanded plays.
+            legal_plays (list): legal plays.
+            unexpanded (list):  unexpanded legal plays.
             play (str or Card): play selected from legal unexpanded plays.
-            show_node (int):        id of node we want to see details of.
+            show_node (int):    id of node we want to see details of.
         """
-        print(f"{self.node_id:<5} P{self.active_player + 1}:"
-              f" {'  '.join([str(p) for p in unexpanded])} ")
         if self.node_id == show_node:
-            vpp = '  '.join([str(k) + ' :' + str(v)
-                             for k, v in self.visits_per_play.items()])
-            print(f"      visits: {vpp}")
+            unexp_str = [str(p) for p in unexpanded]
+            print(f"{self.node_id:<5} P{self.active_player + 1}:      "
+                  f" {' '.join([f'{k:>5}' for k, _ in self.availability.items()])}")
+            vpp = ' '.join([f"{v:>5}" for _, v in self.availability.items()])
+            uxp = ' '.join([f"{'x':>5}" if k in unexp_str else f"{'':>5}"
+                            for k, _ in self.availability.items()])
+            print(f"         avail: {vpp}")
+            print(f"         unexp: {uxp}")
+        else:
+            print(f"{self.node_id:<5} P{self.active_player + 1}: "
+                  f" {'  '.join([f'{str(p)}' for p in unexpanded])}")
         print(f"      EXPAND: {str(play)}")
 
     def is_not_expandable(self, legal_plays):
@@ -458,10 +531,12 @@ class ISMCTSAgent(Agent):
         temperature (float):    weight factor for exploration value.
         log_tree(bool):         True => show tree.
         max_depth (int):        show tree max depth
-        log_nlwt (bool):        True => nodes, levels, wins, time.
-        show_tricks(int):       show rollout details for this trick.
-        show_player (int):      show details for this player.
-        show_node (int):        show details for this node.
+        log_nlwt (bool):        True => log nodes, (terminal nodes), levels,
+                                         wins, time.
+        show_tricks(int):       show rollout details for this trick
+                                (0 => 1st trick).
+        show_player (int):      show details for this player (0 => player 1).
+        show_node (int):        show details for this node (node id).
     """
     def __init__(self, num_rounds, simple=False, temperature=1.6,
                  log_tree=False, max_depth=3, log_nlwt=False, show_trick=-2,
@@ -567,7 +642,7 @@ class ISMCTSAgent(Agent):
         nodes (= expanded plays) to the legal plays in the current game state.
         Only if all available legal plays are matched by a child node, UCT is
         used to select a child node. Note, that calculation of UCB1 has changed
-        (subset-armed bandit), therefore a 'visits_per_play' counter has to be
+        (subset-armed bandit), therefore an 'availability' counter has to be
         incremented for each available legal play in the selecting node after
         selection (but before moving to the selected node).
         If a node has been found, where not all available legal plays are
@@ -593,10 +668,15 @@ class ISMCTSAgent(Agent):
             # only 1 legal play => no need to build a tree
             return legal_plays[0]
 
+        # reset the node instantiation counter used for node-ids
+        # => node IDs start at 0 for each rollout.
+        ISMCTSNode.reset_counter()
+
         # create the root node for the search tree
         root_node = ISMCTSNode(game_state)
 
         nof_nodes = 0       # count number of nodes in tree
+        nof_terminal = 0    # number of times a terminal state was reached.
         max_levels = 0      # max number of tree levels
 
         start_time = time.time()    # get start time
@@ -647,12 +727,12 @@ class ISMCTSAgent(Agent):
                         legal_plays, self.temperature, selected_node.play,
                         self.show_node)
 
-                # increment the 'visits' and 'visits_per_play' counts in the
+                # increment the 'visits' and 'availability' counts in the
                 # current node.
                 node.visits += 1
                 for play in legal_plays:
                     # only for play's which were available in this SELECTION
-                    node.visits_per_play[str(play)] += 1
+                    node.availability[str(play)] += 1
 
                 # move to the selected node
                 node = selected_node
@@ -665,10 +745,12 @@ class ISMCTSAgent(Agent):
                 legal_plays = state.get_legal_plays()
 
             # 2. EXPAND: if we get here, we found a node, where not all
-            #    available legal plays have been expanded into child nodes, or
-            #    we have found a terminal node, i.e. there are no more legal
-            #    plays => expand one random legal play which is not in the
-            #    expanded_play set of this node.
+            #    available legal plays have been expanded into child nodes:
+            #    => expand one random legal play which is not in the
+            #       expanded play set of this node and then run the simulation
+            #       from there and backpropagate the result.
+            #    OR  we have found a terminal node (no more legal plays):
+            #    => just backpropagate the result from this terminal node.
             if legal_plays:
                 # not a terminal node => get a list of unexpanded legal plays
                 unexpanded = [p for p in legal_plays
@@ -677,13 +759,13 @@ class ISMCTSAgent(Agent):
                 # randomly select one of the unexpanded legal plays
                 play = random.choice(unexpanded)
 
-                # NOTE: we no longer update the 'visits' and 'visits_per_play'
+                # NOTE: we no longer update the 'visits' and 'availability'
                 # counts during BACKPROPAGATION but in SELECTION or EXPANSION
                 # (because we need 'legal_plays' for the current state).
-                # => update 'visits' and 'visits_per_play' in the parent node.
+                # => update 'visits' and 'availability' in the parent node.
                 node.visits += 1
                 for p in legal_plays:
-                    node.visits_per_play[str(p)] += 1
+                    node.availability[str(p)] += 1
 
                 # show debug info for specified trick and player
                 if (game_state.tricks == self.show_trick
@@ -694,39 +776,47 @@ class ISMCTSAgent(Agent):
                 state = state.apply_play(play)
                 # create a new child node corresponding to the new state of
                 # the cloned game.
-                new_node = node.add_child(play, state)
+                node = node.add_child(play, state)
                 nof_nodes += 1
-
-                # move to the new child node
-                node = new_node
                 # update the 'visits' count in the new child node
                 node.visits += 1
+            else:
+                # no legal plays left => terminal node
+                nof_terminal += 1
 
             # 3. SIMULATE (Rollout): Fast simulation to a terminal game state.
             # simulate a game with agents selecting plays at random or using
             # simple heuristics, from this node's game state.
             points = self.simulate_random_game(state, self.simple)
 
+            # convert card points into score from 0.0 to 1.0 per team.
+            score = points_to_score(points)
+
             if (game_state.tricks == self.show_trick
                 and game_state.next_player == self.show_player):
                 # show debug info for specified trick and player
                 results = [f"P{p + 1}:{points[p]}" for p in range(4)]
-                print(f"      SIMULATE: {' '.join(results)}")
-
-            # convert card points into score from 0.0 to 1.0 per team.
-            score = points_to_score(points)
+                print(f"      SIMULATE: {' '.join(results)} =>"
+                      f" P1+P3: {score[0]:.2f} P2+P4: {score[1]:.2f}")
 
             # 4. BACKPROPAGATE: bubble the score up the tree through all
             #    parents to the root.
             levels = 0
+            verbose = False
+            if (game_state.tricks == self.show_trick
+                and game_state.next_player == self.show_player):
+                verbose = True
+                print("      BACKPROPAGATE:", end='')
+
             while node is not None:     # stop at the root (has no parent)
                 # add reward for active player in parent node to 'wins' count
                 # in current node.
-                # NOTE: the 'visits' and 'visits_per_play' count was already
+                # NOTE: the 'visits' and 'availability' count was already
                 # incremented during SELECTION or EXPANSION.
-                node.update_wins(score)
+                node.update_wins(score, verbose)
                 node = node.parent      # go up the tree to the parent
                 levels += 1             # count levels back to the root.
+
             # keep max number levels
             max_levels = max(max_levels, levels)
 
@@ -747,12 +837,13 @@ class ISMCTSAgent(Agent):
 
         duration = time.time() - start_time
 
-        # print number of nodes, number of levels,
+        # print number of nodes, number of levels, number of terminal nodes,
         # and win percentage of selected move for specified player.
         if self.log_nlwt and game_state.next_player == self.show_player:
             print(f"\n   nodes:{nof_nodes} levels:{max_levels - 1} "
-                  f"wins:{100 * best_win_ratio:2.1f}% "
+                  f"terminal:{nof_terminal} wins:{100 * best_win_ratio:2.1f}% "
                   f"time:{1000 * duration / self.num_rounds:.2f} ms/rollout\n")
+
         return best_play
 
 

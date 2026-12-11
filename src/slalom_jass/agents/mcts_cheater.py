@@ -45,7 +45,7 @@ def points_to_score(points):
     """
     Convert points to score.
 
-    As final step of the MTCS-algorithm, we have to update the statistic
+    As final step of the MCTS-algorithm, we have to update the statistic
     counters in each node we passed through from the root to the new node
     (state), from where the random simulation was started. Each of these nodes
     gets its 'visited' counter incremented and in a 2-player game each node,
@@ -63,7 +63,7 @@ def points_to_score(points):
     Returns:
         rewards (list):     rewards (0.0 ... 1.0) per player.
     """
-    # get team points
+    # convert points per player to rewards per team
     team13 = (points[0] + points[2]) / 157
     team24 = (points[1] + points[3]) / 157
 
@@ -125,6 +125,7 @@ class MCTSNode():
           necessary to store a clone of the current state in each node. 
 
     Attributes:
+        node_id (int):          unique node id.
         parent (MCTSNode):      parent node that led to this node.
         play (str or Card):     last play that directly led to this node.
         wins (int):             win counter for active player in parent node.
@@ -133,6 +134,15 @@ class MCTSNode():
         active_player (int):    next player to play in this node's game state.
         untried_plays (list):   legal plays not tried from this node.
     """
+    counter = 0     # instantiation counter used for node_id.
+
+    @classmethod
+    def reset_counter(cls):
+        """
+        Reset the instantiation counter used as node-id.
+        """
+        cls.counter = 0
+
     def __init__(self, state, parent=None, play=None):
         """
         Initializer.
@@ -143,6 +153,8 @@ class MCTSNode():
             play (str or Card): declaration or card, that directly led to this
                                 node.
         """
+        self.node_id = MCTSNode.counter   # set unique node ID.
+        MCTSNode.counter += 1   # count created MCTSNode objects.
         self.parent = parent    # parent of this node
         self.play = play        # play that led directly to this node.
         self.children = []      # children nodes with this node as parent.
@@ -189,7 +201,7 @@ class MCTSNode():
             chance to follow the path through this node again.
             To avoid that we just follow a narrow path through the tree, which
             was preset by an early lucky success, the exploration part is
-            calculated as squrt(log(N)/n), where N is the total number of
+            calculated as sqrt(log(N)/n), where N is the total number of
             'visits' counted in the parent node and n the number of 'visits'
             counted in this child node. I.e. the exploration part grows bigger
             the less a node (play) has been used in rollouts. The exploration
@@ -228,7 +240,7 @@ class MCTSNode():
             MCTSNode:    new child node.
         """
         # create child node of current node reached by applied play.
-        # corresponds to next state reach if play is applied to current state.
+        # corresponds to next state reached if play is applied to current state.
         child = MCTSNode(next_state, self, play)
         # remove applied play from this node's list of untried plays.
         self.untried_plays.remove(play)
@@ -236,7 +248,7 @@ class MCTSNode():
         self.children.append(child)
         return child
 
-    def update_counters(self, score):
+    def update_counters(self, score, verbose=False):
         """
         Update the win counters.
 
@@ -256,6 +268,7 @@ class MCTSNode():
         Args:
             score (list):       points converted to rewards (0.0 ... 1.0) per
                                 player from rollout simulation.
+            verbose (bool):     True => print score per player.
         """
         # always increment the 'visits' counter.
         self.visits += 1
@@ -266,46 +279,117 @@ class MCTSNode():
             for p in  range(NOF_PLAYERS):
                 if p == self.parent.active_player:
                     self.wins += score[p]
+                    if verbose:
+                        print(f"  {str(self.play)}:{score[p]:.2f}", end='')
+        else:
+            # terminate the score line when we reach the root node.
+            if verbose:
+                print()
 
-    def show_select(self, temperature, top):
+    def show_select(self, temperature, play, show_node):
         """
         Show details for SELECT phase in this node.
 
+        Called when the current player and trick match "show_player" and
+        "show_trick" in ismcts.json (e.g. "show_player": 0 => player 1,
+        "show_trick": 7 => trick 8), to print details of the SELECT phase, with
+        additional details, if the node id matches the one specified with
+        "show_node" (e.g. "show_node":3 => node 3).
+
+        Example:
+        ...
+        0     P1: J♢ :0.78  9♣ :0.78  8♠ :0.78  K♠ :0.71  7♣ :0.76  10♡ :0.77  8♢ :0.78  7♡ :0.78  J♠ :0.78
+              SELECT: 8♠
+        3     P2:           9♠    6♠    Q♠
+                 wins:    1.00  1.00  1.00
+                 visits:     1     1     1
+                 avail:      4     4     4
+                 ucb1:    1.82  1.82  1.82
+              SELECT: 9♠
+        23    P3:  7♠  10♠
+              EXPAND: 7♠
+              SIMULATE: P1:0 P2:95 P3:0 P4:62 => P1+P3: 0.00 P2+P4: 1.00
+              BACKPROPAGATE:  7♠:0.00  9♠:1.00  8♠:0.00
+        ...
+
         Args:
             temperature (float):    temperature in UCB1 calculation.
-            top (bool):             children of root node.
+            play (Card):            selected play.
+            show_node (int):        id of node we want to see details of.
         """
         uct_scores = []
-        visits = []
-        rates = []
-        for child in self.parent.children:
+        wins = []
+        p_visits = []
+        c_visits = []
+        scores = []
+        # calculate win_rate and exploration bonus per child => UCB1
+        for child in self.children:
             # calculate UCB1
             win_rate = child.wins / child.visits
             bonus = (temperature
-                    * math.sqrt(math.log(self.parent.visits) / child.visits))
+                    * math.sqrt(math.log(self.visits) / child.visits))
             ucb1 = win_rate + bonus
-            if top:
-                visits.append(f"{str(child.play)} :{child.visits:>4}")
-                rates.append(f"{str(child.play)} :{win_rate * 100:.1f}%")
+            if self.node_id == show_node:
+                wins.append(f"{child.wins:5.2f}")
+                c_visits.append(f"{child.visits:>5}")
+                p_visits.append(f"{self.visits:>5}")
+                scores.append(f"{ucb1:5.2f}")
             uct_scores.append(f"{str(child.play)} :{ucb1:.2f}")
 
-        print(f"P{self.parent.active_player + 1}:"
-              f" {'  '.join(uct_scores)}")
-        if top:
-            print(f"    {'  '.join(visits)}")
-            print(f"    {' '.join(rates)}")
-        print(f"SELECT: {str(self.play)}")
+        if self.node_id == show_node:
+            playlist = ' '.join([f'{str(c.play):>5}' for c in self.children])
+            print(f"{self.node_id:<5} P{self.active_player + 1}:       "
+                  f" {playlist}")
+            print(f"         wins:   {' '.join(wins)}")
+            print(f"         visits: {' '.join(c_visits)}")
+            print(f"         avail:  {' '.join(p_visits)}")
+            print(f"         ucb1:   {' '.join(scores)}")
+        else:
+            print(f"{self.node_id:<5} P{self.active_player + 1}:"
+                  f" {'  '.join(uct_scores)}")
 
-    def show_expand(self, play):
+        print(f"SELECT: {str(play)}")
+
+    def show_expand(self, legal_plays, play, show_node):
         """
         Show details for EXPAND phase in this node.
 
+        Called when the current player and trick match "show_player" and
+        "show_trick" in ismcts.json (e.g. "show_player": 0 => player 1,
+        "show_trick": 7 => trick 8), to print details of the SELECT phase, with
+        additional details, if the node id matches the one specified with
+        "show_node" (e.g. "show_node":3 => node 3).
+
+        Example:
+        ...
+        0     P1: J♢ :1.05  9♣ :0.95  8♠ :1.23  K♠ :1.23  7♣ :1.09  10♡ :1.08  8♢ :1.18  7♡ :1.23  J♠ :1.23
+              SELECT: 8♠
+        3     P2:          6♠    9♠    Q♠
+                 avail:     1     1     1
+                 unexp:     x     x     x
+              EXPAND: 9♠
+              SIMULATE: P1:0 P2:126 P3:0 P4:31 => P1+P3: 0.00 P2+P4: 1.00
+              BACKPROPAGATE:  9♠:1.00  8♠:0.00
+        ...
+
         Args:
+            legal_plays (list): list of legal plays.
             play (str or Card): play selected from untried plays.
         """
-        print(f"P{self.active_player + 1}:"
-              f" {'  '.join([str(p) for p in self.untried_plays])} ")
-        print(f"EXPAND: {str(play)}")
+        if self.node_id == show_node:
+            print(f"{self.node_id:<5} P{self.active_player + 1}:      "
+                  f" {' '.join([f'{str(p):>5}' for p in legal_plays])}")
+            vpp = ' '.join([f"{self.visits:>5}"
+                            for _ in range(len(legal_plays))])
+            uxp = ' '.join([f"{'x':>5}" if p in self.untried_plays
+                            else f"{'':>5}"
+                            for p in legal_plays])
+            print(f"         avail: {vpp}")
+            print(f"         unexp: {uxp}")
+        else:
+            print(f"{self.node_id:<5} P{self.active_player + 1}: "
+                  f" {'  '.join([f'{str(p)}' for p in self.untried_plays])}")
+        print(f"      EXPAND: {str(play)}")
 
 
 class MCTSCheater(Agent):
@@ -334,10 +418,12 @@ class MCTSCheater(Agent):
         temperature (float):    weight factor for exploration value.
         log_tree(bool):         True => show tree.
         max_depth (int):        show tree max depth
-        log_nlwt (bool):        True => nodes, levels, wins, time.
-        show_trick(int):        show rollout details for this trick.
-        show_player(int):       show details for this player.
-        show_node(int):         show details for this node.
+        log_nlwt (bool):        True => nodes, (terminal nodes), levels, wins,
+                                        time.
+        show_trick(int):        show rollout details for this trick
+                                (0 => 1st trick).
+        show_player(int):       show details for this player (0 => player 1).
+        show_node(int):         show details for this node (node id).
     """
     def __init__(self, num_rounds, simple=False, temperature=1.6,
                  log_tree=False, max_depth=3, log_nlwt=False, show_trick=-2,
@@ -386,8 +472,8 @@ class MCTSCheater(Agent):
         data = {
             "type": "mcts_cheater",
             "num_rounds": self.num_rounds,
-            "temperature": self.temperature,
             "simple": self.simple,
+            "temperature": self.temperature,
             "log_tree": self.log_tree,
             "max_depth": self.max_depth,
             "log_nlwt": self.log_nlwt,
@@ -445,15 +531,21 @@ class MCTSCheater(Agent):
         Returns:
             str or Card:    Best legal play possible from this game state.
         """
+        # get the legal plays available to this agent.
         legal_plays = game_state.get_legal_plays()
         if len(legal_plays) == 1:
             # only 1 legal play => no need to build a tree
             return legal_plays[0]
 
+        # reset the node instantiation counter used for node-ids
+        # => node IDs start at 0 for each rollout.
+        MCTSNode.reset_counter()
+
         # create the root node for the search tree
         root_node = MCTSNode(game_state)
 
         nof_nodes = 0       # count number of nodes in tree
+        nof_terminal = 0    # number of times a terminal state was reached.
         max_levels = 0      # max number of tree levels
 
         start_time = time.time()    # get start time
@@ -473,32 +565,48 @@ class MCTSCheater(Agent):
             # state stays unchanged.
             state = game_state.clone()
 
+            # get list of available legal plays in root state
+            legal_plays = state.get_legal_plays()
+
             # 1. SELECT: Move down the tree using UCT until we hit a node with
-            #            untried plays.
+            #            untried plays or a terminal node (no children).
             while not node.untried_plays and node.children:
                 # list of untried moves is empty and node has children
                 # => use UCT to select child node with highest UCB1
-                node = node.select_child_uct(self.temperature)
+                selected_node = node.select_child_uct(self.temperature)
 
                 # show debug info for specified trick and player
                 if (game_state.tricks == self.show_trick
                     and game_state.next_player == self.show_player):
-                    node.show_select(self.temperature, node.parent == root_node)
+                    node.show_select(self.temperature, selected_node.play,
+                                     self.show_node)
+
+                # move to the selected node.
+                node = selected_node
+
                 # apply play which leads to child to the current state
                 # => clone of original game enters corresponding (child) state.
                 state = state.apply_play(node.play)
 
-            # if we get here, we found a node with unexpanded plays from which
-            # we can expand the tree with a new node, or a terminal node.
-            # 2. EXPAND: Pop one untried play to create a new tree branch
+                # and get the legal plays available in the new state
+                legal_plays = state.get_legal_plays()
+
+            # 2. EXPAND: if we get here, we found a node, where not all
+            #    available legal plays have been expanded into child nodes:
+            #    => expand one random legal play which is not in the
+            #       expanded play set of this node and then run the simulation
+            #       from there and backpropagate the result.
+            #    OR  we have found a terminal node (no more legal plays):
+            #    => just backpropagate the result from this terminal node.
             if node.untried_plays:
                 # randomly select 1 of the available plays
                 play = random.choice(node.untried_plays)
 
-                # show debug info for specified trick and player               
+                # show debug info for specified trick and player
                 if (game_state.tricks == self.show_trick
                     and game_state.next_player == self.show_player):
-                    node.show_expand(play)
+                    node.show_expand(legal_plays, play, self.show_node)
+
                 # apply this play to the state of the cloned game
                 state = state.apply_play(play)
                 # create a new child node corresponding to the new state of the
@@ -506,28 +614,41 @@ class MCTSCheater(Agent):
                 # plays list of the parent node.
                 node = node.add_child(play, state)
                 nof_nodes += 1
+            else:
+                # no untried plays left => terminal node
+                nof_terminal += 1
 
             # 3. SIMULATE (Rollout): Fast simulation to a terminal game state.
             # simulate a game with agents selecting plays at random or using
             # simple heuristics, from this node's game state.
             points = self.simulate_random_game(state, self.simple)
-            if (game_state.tricks == self.show_trick
-                and game_state.next_player == self.show_player):
-                results = [f"P{p + 1}:{points[p]}" for p in range(4)]
-                print(f"SIMULATE: {' '.join(results)}")
 
             # convert card points into score from 0.0 to 1.0 per team.
             score = points_to_score(points)
 
+            if (game_state.tricks == self.show_trick
+                and game_state.next_player == self.show_player):
+                # show debug info for specified trick and player
+                results = [f"P{p + 1}:{points[p]}" for p in range(4)]
+                print(f"      SIMULATE: {' '.join(results)} =>"
+                      f" P1+P3: {score[0]:.2f} P2+P4: {score[1]:.2f}")
+
             # 4. BACKPROPAGATE: bubble the score up the tree through all
             #                   parents to the root.
             levels = 0
+            verbose = False
+            if (game_state.tricks == self.show_trick
+                and game_state.next_player == self.show_player):
+                verbose = True
+                print("      BACKPROPAGATE:", end='')
+
             while node is not None:     # stop at the root (has no parent)
                 # update the visited and wins counters
                 # (for active player in parent).
-                node.update_counters(score)
+                node.update_counters(score, verbose)
                 node = node.parent      # go up the tree to the parent
                 levels += 1             # count levels back to the root.
+
             # keep max number levels
             max_levels = max(max_levels, levels)
 
@@ -548,12 +669,13 @@ class MCTSCheater(Agent):
 
         duration = time.time() - start_time
 
-        # print number of nodes, number of levels,
+        # print number of nodes, number of levels, number of terminal nodes,
         # and win percentage of selected move for specified player.
         if self.log_nlwt and game_state.next_player == self.show_player:
             print(f"\n   nodes:{nof_nodes} levels:{max_levels - 1} "
-                  f"wins:{100 * best_win_ratio:2.1f}% "
+                  f"terminal:{nof_terminal} wins:{100 * best_win_ratio:2.1f}% "
                   f"time:{1000 * duration / self.num_rounds:.2f} ms/rollout\n")
+
         return best_play
 
 
@@ -577,10 +699,10 @@ def cheater_vs_simple():
     print("------------------------------------------------------------------------------")
 
     # create 2 MCTSCheater bots using 100 rollouts and temperatur=0.7.
-    agent1 = MCTSCheater(100, temperature=0.7, simple=True, log_tree=False,
+    agent1 = MCTSCheater(100, simple=True, temperature=0.7, log_tree=False,
                          max_depth=3, log_nlwt=False, show_trick=-2,
                          show_player=-1)
-    agent3 = MCTSCheater(100, temperature=0.7, simple=True, log_tree=False,
+    agent3 = MCTSCheater(100, simple=True, temperature=0.7, log_tree=False,
                          max_depth=3, log_nlwt=False, show_trick=-2,
                          show_player=-1)
     # create 2 bots using simple heuristic to select moves.
